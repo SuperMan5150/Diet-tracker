@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Diet Tracker</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+  body{font-family:system-ui,sans-serif;margin:0;background:#f4f6f8;color:#1b1f23}
+  header{background:#003478;color:#fff;padding:14px 16px;font-size:1.2rem;font-weight:600}
+  main{padding:14px;max-width:600px;margin:auto}
+  .card{background:#fff;border-radius:14px;padding:14px;margin-bottom:14px;box-shadow:0 1px 4px #0002}
+  #mic{width:100%;font-size:1.1rem;padding:16px;border:0;border-radius:12px;background:#003478;color:#fff}
+  #mic.on{background:#c62828}
+  textarea,input[type=text],input[type=number]{box-sizing:border-box;font-size:1rem;padding:8px;border-radius:8px;border:1px solid #ccc}
+  textarea{width:100%;margin-top:10px}
+  .btn{padding:10px 14px;border:0;border-radius:8px;background:#2e7d32;color:#fff;font-size:1rem;margin-top:8px}
+  .btn.alt{background:#003478}
+  .btn.gray{background:#777}
+  .totals{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
+  .totals b{display:block;font-size:1.3rem}
+  .totals span{font-size:.75rem;color:#555}
+  .item{border-top:1px solid #eee;padding:8px 0;font-size:.9rem}
+  .item input{width:60px}
+  .del{float:right;background:none;border:0;color:#c62828;font-size:1.1rem}
+  small{color:#666}
+  #status,#ocrStatus{font-size:.85rem;color:#555;margin-top:6px;min-height:1em}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+  .grid label{font-size:.8rem;color:#555;display:block}
+  .grid input{width:100%}
+  details summary{font-weight:600;cursor:pointer}
+</style>
+</head>
+<body>
+<header>🥗 Voice Diet Tracker</header>
+<main>
+
+<div class="card">
+  <button id="mic">🎤 Tap and say what you ate</button>
+  <textarea id="text" rows="2" placeholder='e.g. "two eggs, a banana and a protein bar"'></textarea>
+  <button class="btn" id="add">Add to my day</button>
+  <div id="status"></div>
+</div>
+
+<div class="card">
+  <div style="margin-bottom:8px"><b>Today</b> <small id="date"></small></div>
+  <div class="totals">
+    <div><b id="tCal">0</b><span>Calories</span></div>
+    <div><b id="tPro">0</b><span>Protein g</span></div>
+    <div><b id="tFat">0</b><span>Fat g</span></div>
+    <div><b id="tCarb">0</b><span>Carbs g</span></div>
+  </div>
+</div>
+
+<div class="card"><b>Foods eaten</b><div id="list"></div></div>
+
+<div class="card">
+  <details id="myFoodsBox">
+    <summary>⭐ My Foods (saved from labels)</summary>
+    <p><small>Saved foods are used first when you speak. Say "two servings of [name]" or just "[name]" for one serving.</small></p>
+
+    <button class="btn alt" id="scanBtn">📷 Scan a nutrition label</button>
+    <input type="file" id="photo" accept="image/*" capture="environment" style="display:none">
+    <div id="ocrStatus"></div>
+
+    <div class="grid">
+      <div style="grid-column:1/3"><label>Food name (what you'll say)</label><input type="text" id="fName" style="width:100%" placeholder="e.g. protein bar"></div>
+      <div><label>Serving size (g)</label><input type="number" id="fServ" inputmode="decimal"></div>
+      <div><label>Calories per serving</label><input type="number" id="fCal" inputmode="decimal"></div>
+      <div><label>Protein (g)</label><input type="number" id="fPro" inputmode="decimal"></div>
+      <div><label>Fat (g)</label><input type="number" id="fFat" inputmode="decimal"></div>
+      <div><label>Carbs (g)</label><input type="number" id="fCarb" inputmode="decimal"></div>
+    </div>
+    <small>Label scans can misread numbers. Check the boxes before saving.</small><br>
+    <button class="btn" id="saveFood">Save food</button>
+
+    <div id="myFoods" style="margin-top:12px"></div>
+  </details>
+</div>
+
+<div class="card">
+  <small>USDA API key (free at fdc.nal.usda.gov/api-key-signup.html). "DEMO_KEY" works but is rate-limited.</small><br>
+  <input type="text" id="key" style="width:100%;margin-top:6px">
+</div>
+
+</main>
+<script>
+// ---------- Setup ----------
+const $ = id => document.getElementById(id);
+const today = new Date().toISOString().slice(0,10);
+$('date').textContent = today;
+$('key').value = localStorage.getItem('fdcKey') || 'DEMO_KEY';
+$('key').onchange = () => localStorage.setItem('fdcKey', $('key').value.trim());
+
+let log = JSON.parse(localStorage.getItem('log-' + today) || '[]');
+const save = () => localStorage.setItem('log-' + today, JSON.stringify(log));
+
+// Saved foods: [{name, servingG, cal, pro, fat, carb}]  (values are per serving)
+let myFoods = JSON.parse(localStorage.getItem('myFoods') || '[]');
+const saveFoods = () => localStorage.setItem('myFoods', JSON.stringify(myFoods));
+
+// ---------- Voice input ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec, listening = false;
+if (!SR) {
+  $('mic').textContent = 'Voice not supported here - type below (or use Chrome)';
+} else {
+  rec = new SR();
+  rec.lang = 'en-US';
+  rec.interimResults = true;
+  rec.onresult = e => { $('text').value = Array.from(e.results).map(r => r[0].transcript).join(' '); };
+  rec.onend = () => { listening = false; $('mic').classList.remove('on');
+    $('mic').textContent = '🎤 Tap and say what you ate';
+    if ($('text').value.trim()) addFoods(); };
+  rec.onerror = e => $('status').textContent = 'Mic error: ' + e.error;
+  $('mic').onclick = () => {
+    if (listening) { rec.stop(); return; }
+    $('text').value = '';
+    rec.start(); listening = true;
+    $('mic').classList.add('on'); $('mic').textContent = '⏹ Listening... tap to stop';
+  };
+}
+$('add').onclick = addFoods;
+
+// ---------- Parsing ----------
+const WORDS = {a:1,an:1,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,half:0.5};
+const UNITS = {g:1,gram:1,grams:1,oz:28.35,ounce:28.35,ounces:28.35,cup:240,cups:240,
+  tbsp:15,tablespoon:15,tablespoons:15,tsp:5,teaspoon:5,teaspoons:5,slice:30,slices:30,
+  lb:453.6,pound:453.6,pounds:453.6};
+const PIECE = {egg:50,banana:118,apple:182,orange:131,bread:30,toast:30,bagel:100,
+  burger:200,pizza:107,cookie:15,sandwich:150,chicken:120,steak:225,potato:170,avocado:150,donut:60};
+const FILLER = ['of','some','the','my','i','ate','had','for','breakfast','lunch','dinner'];
+
+// Find a saved food whose name appears in what was said (longest name wins)
+function findSaved(text) {
+  const t = text.toLowerCase();
+  return myFoods.filter(f => t.includes(f.name.toLowerCase()))
+                .sort((a,b) => b.name.length - a.name.length)[0];
+}
+
+function parse(sentence) {
+  // Pull out saved foods first so names containing "and"/"with" stay intact
+  let s = sentence.toLowerCase().replace(/[.!]/g,'');
+  const results = [];
+  const grabbed = [];
+  [...myFoods].sort((a,b)=>b.name.length-a.name.length).forEach(f => {
+    const nm = f.name.toLowerCase();
+    let idx;
+    while ((idx = s.indexOf(nm)) !== -1) {
+      const before = s.slice(0, idx).trim().split(/\s+/).filter(w => !FILLER.includes(w) && w !== 'servings' && w !== 'serving');
+      let qty = 1;
+      const w = before[before.length-1];
+      if (w && (!isNaN(w) || WORDS[w] !== undefined)) qty = !isNaN(w) ? parseFloat(w) : WORDS[w];
+      results.push({ saved: f, qty, grams: Math.round(qty * f.servingG), name: f.name });
+      // remove the matched phrase plus its quantity word
+      const re = new RegExp('(\\b(\\w+)\\s+(servings?\\s+)?(of\\s+)?)?' + nm.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+      s = s.replace(re, ' , ');
+    }
+  });
+
+  s.split(/,|\band\b|\bplus\b|\bthen\b|\bwith\b/).map(x => x.trim()).filter(Boolean).forEach(p => {
+    let words = p.split(/\s+/).filter(w => !FILLER.includes(w));
+    let qty = 1, unit = null;
+    if (words.length && (!isNaN(words[0]) || WORDS[words[0]] !== undefined)) {
+      qty = !isNaN(words[0]) ? parseFloat(words[0]) : WORDS[words[0]]; words.shift();
+    }
+    if (words.length && UNITS[words[0]]) { unit = words[0]; words.shift(); }
+    const name = words.join(' ');
+    if (!name) return;
+    let grams;
+    if (unit) grams = qty * UNITS[unit];
+    else {
+      const key = Object.keys(PIECE).find(k => name.includes(k));
+      grams = qty * (key ? PIECE[key] : 100);
+    }
+    results.push({ name, qty, unit, grams: Math.round(grams) });
+  });
+  return results;
+}
+
+// ---------- USDA lookup ----------
+async function lookup(name) {
+  const url = 'https://api.nal.usda.gov/fdc/v1/foods/search?query=' + encodeURIComponent(name) +
+    '&pageSize=1&dataType=Foundation,SR%20Legacy&api_key=' + encodeURIComponent($('key').value.trim());
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('USDA lookup failed (' + r.status + ')');
+  const food = (await r.json()).foods?.[0];
+  if (!food) return null;
+  const get = id => (food.foodNutrients.find(n => n.nutrientId === id) || {}).value || 0;
+  return { match: food.description, cal: get(1008), pro: get(1003), fat: get(1004), carb: get(1005) };
+}
+
+async function addFoods() {
+  const items = parse($('text').value);
+  if (!items.length) return;
+  $('status').textContent = 'Looking up nutrition...';
+  let msg = 'Added!';
+  for (const it of items) {
+    const label = (it.qty + ' ' + (it.unit || '') + ' ' + it.name).replace(/\s+/g,' ');
+    if (it.saved) {
+      const f = it.saved, k = 100 / f.servingG;           // convert per-serving to per-100g
+      log.push({ id: Date.now() + Math.random(), said: label, match: '⭐ My Foods: ' + f.name, grams: it.grams,
+                 per100: { cal: f.cal*k, pro: f.pro*k, fat: f.fat*k, carb: f.carb*k } });
+      continue;
+    }
+    try {
+      const n = await lookup(it.name);
+      if (!n) { msg = 'No match for "' + it.name + '" - try scanning its label under My Foods'; continue; }
+      log.push({ id: Date.now() + Math.random(), said: label, match: n.match, grams: it.grams, per100: n });
+    } catch (e) { msg = e.message; }
+  }
+  save(); render(); $('text').value = ''; $('status').textContent = msg;
+}
+
+// ---------- Display ----------
+const calc = (e, k) => e.per100[k] * e.grams / 100;
+function render() {
+  const tot = {cal:0,pro:0,fat:0,carb:0};
+  $('list').innerHTML = '';
+  log.forEach(e => {
+    for (const k in tot) tot[k] += calc(e, k);
+    const d = document.createElement('div'); d.className = 'item';
+    d.innerHTML = `<button class="del">✕</button><b>${e.said}</b><br>
+      <small>${e.match}</small><br>
+      <input type="number" value="${e.grams}"> g &nbsp;
+      ${Math.round(calc(e,'cal'))} kcal · P ${calc(e,'pro').toFixed(1)} · F ${calc(e,'fat').toFixed(1)} · C ${calc(e,'carb').toFixed(1)}`;
+    d.querySelector('.del').onclick = () => { log = log.filter(x => x.id !== e.id); save(); render(); };
+    d.querySelector('input').onchange = ev => { e.grams = parseFloat(ev.target.value) || 0; save(); render(); };
+    $('list').appendChild(d);
+  });
+  $('tCal').textContent = Math.round(tot.cal);
+  $('tPro').textContent = tot.pro.toFixed(1);
+  $('tFat').textContent = tot.fat.toFixed(1);
+  $('tCarb').textContent = tot.carb.toFixed(1);
+}
+
+function renderFoods() {
+  $('myFoods').innerHTML = myFoods.length ? '<b>Saved foods</b>' : '<small>No saved foods yet.</small>';
+  myFoods.forEach((f, i) => {
+    const d = document.createElement('div'); d.className = 'item';
+    d.innerHTML = `<button class="del">✕</button><b>${f.name}</b><br>
+      <small>per ${f.servingG} g serving: ${f.cal} kcal · P ${f.pro} · F ${f.fat} · C ${f.carb}</small>`;
+    d.querySelector('.del').onclick = () => { myFoods.splice(i,1); saveFoods(); renderFoods(); };
+    $('myFoods').appendChild(d);
+  });
+}
+
+// ---------- Save a food manually / from label ----------
+$('saveFood').onclick = () => {
+  const f = {
+    name: $('fName').value.trim().toLowerCase(),
+    servingG: parseFloat($('fServ').value),
+    cal: parseFloat($('fCal').value) || 0,
+    pro: parseFloat($('fPro').value) || 0,
+    fat: parseFloat($('fFat').value) || 0,
+    carb: parseFloat($('fCarb').value) || 0
+  };
+  if (!f.name || !f.servingG) { $('ocrStatus').textContent = 'Enter a name and serving size in grams.'; return; }
+  myFoods = myFoods.filter(x => x.name !== f.name);   // replace if same name
+  myFoods.push(f); saveFoods(); renderFoods();
+  ['fName','fServ','fCal','fPro','fFat','fCarb'].forEach(id => $(id).value = '');
+  $('ocrStatus').textContent = 'Saved "' + f.name + '". You can now say it by name.';
+};
+
+// ---------- Read a nutrition label with OCR ----------
+$('scanBtn').onclick = () => $('photo').click();
+$('photo').onchange = async ev => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  $('ocrStatus').textContent = 'Reading label... (first time may take ~20 seconds)';
+  try {
+    const { data } = await Tesseract.recognize(file, 'eng');
+    fillFromLabel(data.text);
+  } catch (e) { $('ocrStatus').textContent = 'Could not read the photo: ' + e.message; }
+  ev.target.value = '';
+};
+
+function fillFromLabel(raw) {
+  const t = raw.toLowerCase().replace(/,/g,'.').replace(/[|]/g,'1');
+  const num = re => { const m = t.match(re); return m ? parseFloat(m[1]) : ''; };
+  const cal  = num(/calories[^\d]{0,12}(\d+)/);
+  const fat  = num(/total\s*fat[^\d]{0,6}(\d+\.?\d*)\s*g/);
+  const carb = num(/total\s*carb\w*[^\d]{0,6}(\d+\.?\d*)\s*g/);
+  const pro  = num(/protein[^\d]{0,6}(\d+\.?\d*)\s*g/);
+  const serv = num(/\(\s*(\d+\.?\d*)\s*g\s*\)/) || num(/serving\s*size[^\n]*?(\d+\.?\d*)\s*g/);
+  if (cal !== '') $('fCal').value = cal;
+  if (fat !== '') $('fFat').value = fat;
+  if (carb !== '') $('fCarb').value = carb;
+  if (pro !== '') $('fPro').value = pro;
+  if (serv !== '') $('fServ').value = serv;
+  const missing = [['calories',cal],['fat',fat],['carbs',carb],['protein',pro],['serving size',serv]]
+    .filter(x => x[1] === '').map(x => x[0]);
+  $('ocrStatus').textContent = missing.length
+    ? 'Filled what I could. Please enter: ' + missing.join(', ') + '. Then add a name and tap Save.'
+    : 'Label read! Check the numbers, add a name, then tap Save.';
+}
+
+render(); renderFoods();
+</script>
+</body>
+</html>
