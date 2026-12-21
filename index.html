@@ -52,6 +52,13 @@
   #sodMsg.over{color:#c62828;font-weight:600}
   .limitrow{font-size:.75rem;color:#666;margin-top:6px}
   .limitrow input{width:70px;padding:3px 6px;font-size:.8rem}
+  .gwrap{margin-top:10px}
+  .gtop{display:flex;justify-content:space-between;font-size:.85rem;margin-bottom:3px}
+  .gtrack{height:10px;background:#e3e7eb;border-radius:8px;overflow:hidden}
+  .gfill{height:100%;background:#003478;border-radius:8px;transition:width .3s,background .3s}
+  .gfill.over{background:#c62828}
+  .gfill.met{background:#2e7d32}
+  .grid select{width:100%;box-sizing:border-box;font-size:1rem;padding:8px;border-radius:8px;border:1px solid #ccc;background:#fff}
 </style>
 </head>
 <body>
@@ -94,6 +101,7 @@
     <div id="sodMsg"></div>
     <div class="limitrow">Daily limit (mg): <input type="number" id="sodLimit" inputmode="numeric"></div>
   </div>
+  <div id="goalBars"></div>
 </div>
 
 <!-- Eating out: quick add + restaurant search -->
@@ -124,6 +132,49 @@
 </div>
 
 <div class="card"><b>Foods eaten</b><div id="list"></div></div>
+
+<!-- Daily goals -->
+<div class="card">
+  <details>
+    <summary>🎯 Daily goals</summary>
+    <p><small>Set targets to get progress bars under your totals. Leave a box empty to hide that bar. The sodium limit is set under the totals.</small></p>
+    <div class="grid">
+      <div><label>Calories (kcal)</label><input type="number" id="gCal" inputmode="decimal"></div>
+      <div><label>Protein (g)</label><input type="number" id="gPro" inputmode="decimal"></div>
+      <div><label>Fat (g)</label><input type="number" id="gFat" inputmode="decimal"></div>
+      <div><label>Carbs (g)</label><input type="number" id="gCarb" inputmode="decimal"></div>
+    </div>
+    <button class="btn" id="saveGoals">Save goals</button>
+    <div id="goalSaved" style="font-size:.85rem;color:#555;margin-top:6px"></div>
+
+    <hr style="margin:14px 0;border:0;border-top:1px solid #eee">
+    <b>Estimate my targets</b>
+    <p><small>For adults 19+. Uses the Mifflin-St Jeor formula. It is a starting point, not medical advice.</small></p>
+    <div class="grid">
+      <div><label>Age</label><input type="number" id="gAge" inputmode="numeric"></div>
+      <div><label>Sex</label><select id="gSex"><option value="f">Female</option><option value="m">Male</option></select></div>
+      <div><label>Weight</label><input type="number" id="gWt" inputmode="decimal"></div>
+      <div><label>Weight unit</label><select id="gWu"><option value="lb">lb</option><option value="kg">kg</option></select></div>
+      <div><label>Height</label><input type="number" id="gHt" inputmode="decimal"></div>
+      <div><label>Height unit</label><select id="gHu"><option value="in">inches</option><option value="cm">cm</option></select></div>
+      <div style="grid-column:1/3"><label>Activity level</label>
+        <select id="gAct">
+          <option value="1.2">Sedentary (desk job, little exercise)</option>
+          <option value="1.375">Light (exercise 1-3 days/week)</option>
+          <option value="1.55">Moderate (exercise 3-5 days/week)</option>
+          <option value="1.725">Very active (hard exercise 6-7 days/week)</option>
+        </select></div>
+      <div style="grid-column:1/3"><label>Goal</label>
+        <select id="gGoal">
+          <option value="0">Maintain weight</option>
+          <option value="-500">Lose weight slowly (about 1 lb/week)</option>
+          <option value="300">Gain weight slowly</option>
+        </select></div>
+    </div>
+    <button class="btn alt" id="calcGoals">Calculate and fill in</button>
+    <div id="goalResult" style="font-size:.85rem;color:#333;margin-top:8px"></div>
+  </details>
+</div>
 
 <!-- Trends -->
 <div class="card">
@@ -378,6 +429,7 @@ function render() {
   $('tCarb').textContent = tot.carb.toFixed(1);
   $('tSod').textContent = Math.round(tot.sod);
   updateSodium(tot.sod);
+  updateGoalBars(tot);
   renderChart();
 }
 
@@ -396,10 +448,11 @@ function renderChart() {
     const entries = loadDay(d);
     days.push({ d, entries, t: dayTotals(entries) });
   }
-  const max = Math.max(100, ...days.map(x => x.t.cal));
+  const max = Math.max(100, goals.cal || 0, ...days.map(x => x.t.cal));
   const W = 300, H = 130, base = 110, bw = W / days.length;
   let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">`;
   svg += `<line x1="0" y1="${base}" x2="${W}" y2="${base}" stroke="#ccc"/>`;
+  if (goals.cal) { const gy = base - (goals.cal / max) * (base - 14); svg += `<line x1="0" y1="${gy}" x2="${W}" y2="${gy}" stroke="#2e7d32" stroke-dasharray="4 3"/><text x="${W-2}" y="${gy-3}" font-size="8" text-anchor="end" fill="#2e7d32">goal ${goals.cal}</text>`; }
   days.forEach((x, i) => {
     const h = (x.t.cal / max) * (base - 14);
     const color = x.d === cur ? '#c62828' : '#003478';
@@ -730,6 +783,66 @@ function updateSodium(mg) {
     ? 'Over your limit by ' + Math.round(mg - sodLimit).toLocaleString() + ' mg'
     : Math.round(sodLimit - mg).toLocaleString() + ' mg left';
 }
+
+// ---------- Daily goals ----------
+let goals = JSON.parse(localStorage.getItem('goals') || '{}');
+function fillGoalInputs() {
+  $('gCal').value = goals.cal || ''; $('gPro').value = goals.pro || '';
+  $('gFat').value = goals.fat || ''; $('gCarb').value = goals.carb || '';
+}
+function readGoalInputs() {
+  const v = id => { const n = parseFloat($(id).value); return n > 0 ? Math.round(n) : 0; };
+  goals = { cal: v('gCal'), pro: v('gPro'), fat: v('gFat'), carb: v('gCarb') };
+  localStorage.setItem('goals', JSON.stringify(goals));
+}
+$('saveGoals').onclick = () => { readGoalInputs(); $('goalSaved').textContent = 'Goals saved.'; render(); };
+
+$('calcGoals').onclick = () => {
+  const age = parseFloat($('gAge').value), sex = $('gSex').value;
+  let wt = parseFloat($('gWt').value), ht = parseFloat($('gHt').value);
+  const out = $('goalResult');
+  if (!(age > 0) || !(wt > 0) || !(ht > 0)) { out.textContent = 'Please enter age, weight and height.'; return; }
+  if (age < 19) { out.textContent = 'This estimator is for adults 19 and over. For children and teens, needs depend on growth, so ask a pediatrician or dietitian.'; return; }
+  const kg = $('gWu').value === 'lb' ? wt * 0.45359237 : wt;
+  const cm = $('gHu').value === 'in' ? ht * 2.54 : ht;
+  const act = parseFloat($('gAct').value), adj = parseFloat($('gGoal').value);
+  const bmr = 10 * kg + 6.25 * cm - 5 * age + (sex === 'm' ? 5 : -161);
+  const maintain = bmr * act;
+  let cal = maintain + adj;
+  const floor = sex === 'm' ? 1500 : 1200;
+  const floored = cal < floor; if (floored) cal = floor;
+  let perKg = 0.8;
+  if (age >= 65 || adj < 0) perKg = Math.max(perKg, 1.0);
+  if (act >= 1.55) perKg = Math.max(perKg, 1.2);
+  const pro = Math.round(kg * perKg);
+  const fat = Math.round(cal * 0.30 / 9);
+  const carb = Math.max(0, Math.round((cal - pro * 4 - fat * 9) / 4));
+  $('gCal').value = Math.round(cal); $('gPro').value = pro; $('gFat').value = fat; $('gCarb').value = carb;
+  readGoalInputs(); render();
+  out.innerHTML = 'Estimated to maintain your weight: about <b>' + Math.round(maintain) + ' kcal</b>/day.<br>' +
+    'Your targets: <b>' + Math.round(cal) + ' kcal</b>, <b>' + pro + ' g</b> protein (' + perKg + ' g per kg), <b>' + fat + ' g</b> fat (30% of calories), <b>' + carb + ' g</b> carbs.<br>' +
+    (floored ? 'Calories were raised to a minimum of ' + floor + ' for safety. ' : '') +
+    'These were filled in and saved. Edit the boxes above if you want different numbers. Talk to a doctor or dietitian before a big diet change.';
+};
+
+function updateGoalBars(tot) {
+  const defs = [['cal', 'Calories', 'kcal', tot.cal], ['pro', 'Protein', 'g', tot.pro], ['fat', 'Fat', 'g', tot.fat], ['carb', 'Carbs', 'g', tot.carb]];
+  let html = '';
+  defs.forEach(([k, label, unit, val]) => {
+    const goal = goals[k];
+    if (!goal) return;
+    const pct = Math.min(100, (val / goal) * 100);
+    let cls = '', note;
+    if (k === 'pro') {            // protein is a target to reach, not a limit
+      if (val >= goal) { cls = 'met'; note = 'goal reached'; } else note = Math.round(goal - val) + ' ' + unit + ' to go';
+    } else if (val > goal) { cls = 'over'; note = 'over by ' + Math.round(val - goal) + ' ' + unit; }
+    else note = Math.round(goal - val) + ' ' + unit + ' left';
+    html += '<div class="gwrap"><div class="gtop"><b>' + label + '</b><span>' + Math.round(val).toLocaleString() + ' / ' + goal.toLocaleString() + ' ' + unit + ' · ' + note + '</span></div>' +
+      '<div class="gtrack"><div class="gfill ' + cls + '" style="width:' + pct + '%"></div></div></div>';
+  });
+  $('goalBars').innerHTML = html;
+}
+fillGoalInputs();
 
 render(); renderFoods();
 </script>
